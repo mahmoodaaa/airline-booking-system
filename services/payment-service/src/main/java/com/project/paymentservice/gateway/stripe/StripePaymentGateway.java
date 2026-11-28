@@ -8,6 +8,7 @@ import com.project.paymentservice.gateway.exception.GatewayAmbiguousException;
 import com.project.paymentservice.gateway.exception.GatewayDefinitiveException;
 import com.project.paymentservice.gateway.model.CheckoutRequest;
 import com.project.paymentservice.gateway.model.CheckoutResult;
+import com.project.paymentservice.gateway.model.RefundResult;
 
 
 import com.stripe.exception.ApiConnectionException;
@@ -34,6 +35,7 @@ import org.springframework.stereotype.Component;
 import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneOffset;
+import java.util.Optional;
 
 
 @Slf4j
@@ -174,7 +176,7 @@ public class StripePaymentGateway implements PaymentGateway {
     // ============================================================
 
     @Override
-    public String refundFullPayment(String providerPaymentId, String idempotencyKey) {
+    public RefundResult refundFullPayment(String providerPaymentId, String idempotencyKey) {
 
         // --------------------------------------------------------
         // 1. Validate inputs before any network call.
@@ -197,6 +199,7 @@ public class StripePaymentGateway implements PaymentGateway {
 
         RefundCreateParams params = RefundCreateParams.builder()
                 .setPaymentIntent(providerPaymentId)
+                .putMetadata("technical_refund_key", idempotencyKey)
                 .build();
 
         RequestOptions requestOptions = RequestOptions.builder()
@@ -279,9 +282,54 @@ public class StripePaymentGateway implements PaymentGateway {
                 refund.getId()
         );
 
-        return refund.getId();
+        return refundResult(refund, providerPaymentId);
     }
 
+    @Override
+    public Optional<RefundResult> findRefund(String providerPaymentId, String providerRefundId,
+                                              String idempotencyKey) {
+        try {
+            if (providerRefundId != null) {
+                Refund refund = stripeRefundClient.retrieveRefund(providerRefundId);
+                if (refund == null || !providerRefundId.equals(refund.getId())) {
+                    throw new GatewayAmbiguousException("Stripe returned a different refund reference");
+                }
+                return Optional.of(refundResult(refund, providerPaymentId));
+            }
+            var refunds = stripeRefundClient.listRefunds(providerPaymentId);
+            if (refunds == null || refunds.getData() == null || !Boolean.FALSE.equals(refunds.getHasMore())) {
+                throw new GatewayAmbiguousException("Cannot establish a unique technical refund");
+            }
+            if (refunds.getData().isEmpty()) {
+                return Optional.empty();
+            }
+            if (refunds.getData().size() != 1) {
+                throw new GatewayAmbiguousException("Multiple provider refunds require financial review");
+            }
+            Refund refund = refunds.getData().get(0);
+            if (refund.getMetadata() == null
+                    || !idempotencyKey.equals(refund.getMetadata().get("technical_refund_key"))) {
+                throw new GatewayAmbiguousException("Existing refund cannot be safely correlated");
+            }
+            return Optional.of(refundResult(refund, providerPaymentId));
+        } catch (StripeException ex) {
+            // A failed GET is not proof that the existing refund failed.
+            throw new GatewayAmbiguousException("Cannot verify existing Stripe refund", ex);
+        }
+    }
+
+    private RefundResult refundResult(Refund refund, String providerPaymentId) {
+        if (refund == null || refund.getId() == null || refund.getId().isBlank()
+                || !providerPaymentId.equals(refund.getPaymentIntent())) {
+            throw new GatewayAmbiguousException("Unusable or mismatched Stripe refund");
+        }
+        RefundResult.Outcome outcome = switch (refund.getStatus() == null ? "" : refund.getStatus()) {
+            case "succeeded" -> RefundResult.Outcome.SUCCEEDED;
+            case "failed", "canceled" -> RefundResult.Outcome.FAILED;
+            default -> RefundResult.Outcome.UNRESOLVED;
+        };
+        return new RefundResult(refund.getId(), outcome);
+    }
 
     // ============================================================
     // Stripe Session parameters

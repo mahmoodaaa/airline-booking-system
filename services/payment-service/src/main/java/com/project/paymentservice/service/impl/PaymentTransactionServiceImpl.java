@@ -13,6 +13,12 @@ import com.project.paymentservice.service.PaymentTransactionService;
 import com.project.paymentservice.service.model.AttemptClaimResult;
 import com.project.paymentservice.service.model.PaymentSuccessResult;
 import com.project.paymentservice.gateway.stripe.StripeAmountConverter;
+import com.project.paymentservice.outbox.PaymentOutboxEventFactory;
+import com.project.paymentservice.outbox.writer.OutboxWriter;
+import com.project.paymentservice.outbox.writer.OutboxAppendResult;
+import com.project.paymentservice.outbox.writer.OutboxAppendRequest;
+import com.project.paymentservice.service.model.RefundClaim;
+import jakarta.persistence.EntityManager;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.stereotype.Service;
@@ -47,6 +53,9 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
     private final PaymentAttemptRepository attemptRepository;
     
     private final StripeAmountConverter stripeAmountConverter;
+    private final PaymentOutboxEventFactory outboxEventFactory;
+    private final OutboxWriter outboxWriter;
+    private final EntityManager entityManager;
 
 
     // =========================================================
@@ -1165,7 +1174,8 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
 
             paymentRepository.saveAndFlush(payment);
 
-
+            entityManager.refresh(payment);
+            appendFinancialEvent(outboxEventFactory.paymentSucceeded(payment));
             log.info("Payment succeeded with canonical attempt. " + "paymentId={} attemptId={} bookingId={}", paymentId, attemptId, bookingId);
 
 
@@ -1782,7 +1792,7 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
 
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)
-    public Optional<Payment> claimRejectedBookingRefund(UUID paymentId) {
+    public Optional<RefundClaim> claimRejectedBookingRefund(UUID paymentId) {
 
         Objects.requireNonNull(paymentId, "paymentId must not be null");
 
@@ -1870,7 +1880,9 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
                     log.warn("Reclaiming stale PENDING refund. paymentId={}", paymentId);
                     break;
                 }
-                return Optional.empty();
+                // A successful no-op would let a webhook retry mark its inbox row
+                // PROCESSED while the refund result is still not durably finalized.
+                throw new ConflictException("Refund processing is in progress; retry after completion");
             }
 
             // NOT_STARTED and UNKNOWN are eligible for a (re-)attempt.
@@ -1894,7 +1906,7 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
                 currentRefundStatus
         );
 
-        return Optional.of(payment);
+        return Optional.of(new RefundClaim(payment, currentRefundStatus == RefundStatus.NOT_STARTED));
     }
 
 
@@ -1911,6 +1923,10 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
         Payment payment = paymentRepository.findByIdForUpdate(paymentId)
                 .orElseThrow(() -> new RecordNotFoundException("Payment not found: " + paymentId));
 
+        assertRefundReference(payment, providerRefundId);
+        if (payment.getRefundStatus() == RefundStatus.SUCCEEDED) {
+            return payment;
+        }
         if (payment.getRefundStatus() != RefundStatus.PENDING) {
             log.error(
                     "markRefundSucceeded: Expected PENDING but was {} for paymentId={}.",
@@ -1929,6 +1945,8 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
 
         payment = paymentRepository.saveAndFlush(payment);
 
+        entityManager.refresh(payment);
+        appendFinancialEvent(outboxEventFactory.paymentRefunded(payment));
         log.info(
                 "Refund SUCCEEDED. paymentId={} providerRefundId={}",
                 paymentId,
@@ -1938,6 +1956,36 @@ public class PaymentTransactionServiceImpl implements PaymentTransactionService 
         return payment;
     }
 
+    @Override
+    @Transactional(propagation = Propagation.REQUIRES_NEW)
+    public void recordRefundReference(UUID paymentId, String providerRefundId) {
+        if (providerRefundId == null || providerRefundId.isBlank()) {
+            throw new IllegalArgumentException("providerRefundId must not be blank");
+        }
+        Payment payment = paymentRepository.findByIdForUpdate(paymentId)
+                .orElseThrow(() -> new RecordNotFoundException("Payment not found: " + paymentId));
+        assertRefundReference(payment, providerRefundId);
+        if (payment.getRefundStatus() == RefundStatus.SUCCEEDED) {
+            return;
+        }
+        if (payment.getRefundStatus() != RefundStatus.PENDING) {
+            throw new IllegalStateException("Refund reference requires a PENDING claim");
+        }
+        payment.setProviderRefundId(providerRefundId);
+        paymentRepository.saveAndFlush(payment);
+    }
+
+    private void assertRefundReference(Payment payment, String providerRefundId) {
+        if (payment.getProviderRefundId() != null && !payment.getProviderRefundId().equals(providerRefundId)) {
+            throw new IllegalStateException("Conflicting provider refund reference");
+        }
+    }
+
+    private void appendFinancialEvent(OutboxAppendRequest request) {
+        if (outboxWriter.append(request) != OutboxAppendResult.INSERTED) {
+            throw new IllegalStateException("Financial transition won but outbox event already exists");
+        }
+    }
 
     @Override
     @Transactional(propagation = Propagation.REQUIRES_NEW)

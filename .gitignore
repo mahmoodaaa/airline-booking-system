@@ -10,6 +10,7 @@ target/
 .vscode/
 
 # Environment / Secrets
+/infra/dev/.secrets/
 .env
 .env.*
 !.env.example

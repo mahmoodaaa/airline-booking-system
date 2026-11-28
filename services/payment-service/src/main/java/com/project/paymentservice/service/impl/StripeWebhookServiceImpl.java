@@ -6,6 +6,7 @@ import com.project.paymentservice.enums.WebhookProcessingDecision;
 import com.project.paymentservice.webhook.handler.StripeCheckoutCompletedHandler;
 import com.project.paymentservice.webhook.handler.StripeCheckoutExpiredHandler;
 import com.project.paymentservice.webhook.stripe.StripeWebhookVerifier;
+import com.project.paymentservice.webhook.stripe.StripeWebhookInProgressException;
 import com.stripe.model.Event;
 
 import lombok.RequiredArgsConstructor;
@@ -156,16 +157,14 @@ public class StripeWebhookServiceImpl implements StripeWebhookService {
         //
         // DO NOT execute financial logic concurrently.
         //
-        // Return normally -> controller can respond 200.
-        //
-        // Stale PROCESSING events will later be handled by
-        // reconciliation.
+        // Signal a retry without changing the current owner's inbox state.
+        // Only a fully PROCESSED event can be acknowledged as a duplicate.
         // ========================================================
 
         if (decision == WebhookProcessingDecision.IN_PROGRESS) {
 
             log.debug("Stripe webhook is already being processed. " + "eventId={} type={}", stripeEventId, eventType);
-            return;
+            throw new StripeWebhookInProgressException();
         }
 
 

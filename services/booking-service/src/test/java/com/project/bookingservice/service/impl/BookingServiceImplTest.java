@@ -14,20 +14,28 @@ import com.project.bookingservice.enums.Currency;
 import com.project.bookingservice.enums.FareClassType;
 import com.project.bookingservice.exception.*;
 import com.project.bookingservice.mapper.BookingMapper;
+import com.project.bookingservice.outbox.BookingOutboxEventFactory;
+import com.project.bookingservice.outbox.event.PreparedBookingCancelledPayload;
 import com.project.bookingservice.repository.BookingRepository;
 import com.project.bookingservice.service.BookingTransactionService;
 import com.project.bookingservice.service.RequestHashService;
 import com.project.common.exception.ServiceUnavailableException;
+import com.project.common.exception.ConflictException;
+import com.project.common.exception.RecordNotFoundException;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.EnumSource;
 import org.mockito.InjectMocks;
 import org.mockito.Mock;
+import org.mockito.Spy;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.http.HttpStatus;
 import org.springframework.test.util.ReflectionTestUtils;
+import tools.jackson.databind.ObjectMapper;
 
 import java.math.BigDecimal;
 import java.time.LocalDate;
@@ -43,8 +51,8 @@ import static org.mockito.Mockito.*;
 /**
  * Unit tests for BookingServiceImpl.
  *
- * All external dependencies (repository, transaction service, flight client, mapper)
- * are mocked — no Spring context is loaded.
+ * Persistence, transaction service, Flight and response mapping are mocked.
+ * The outbox factory uses real Jackson; no Spring context is loaded.
  *
  * Coverage targets:
  *  - createBooking: happy path, idempotency, flight rejection, ambiguous outcome, finalize failure
@@ -60,6 +68,8 @@ class BookingServiceImplTest {
     @Mock RequestHashService requestHashService;
     @Mock FlightClient flightClient;
     @Mock BookingMapper bookingMapper;
+    @Spy BookingOutboxEventFactory bookingOutboxEventFactory =
+            new BookingOutboxEventFactory(new ObjectMapper(), "booking-service");
 
     @InjectMocks BookingServiceImpl bookingService;
 
@@ -425,7 +435,7 @@ class BookingServiceImplTest {
             when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.PENDING, BookingStatus.CANCELLING))
                     .thenReturn(true);
             doNothing().when(flightClient).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
-            when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.CANCELLING, BookingStatus.CANCELLED))
+            when(bookingTransactionService.completeCancellation(eq(BOOKING_ID), any(PreparedBookingCancelledPayload.class)))
                     .thenReturn(true);
             when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(cancelled));
             when(bookingMapper.toResponse(cancelled)).thenReturn(response);
@@ -435,8 +445,14 @@ class BookingServiceImplTest {
 
             // Assert
             assertThat(result.getStatus()).isEqualTo(BookingStatus.CANCELLED);
-            verify(flightClient).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
-            verify(bookingTransactionService).transitionStatus(BOOKING_ID, BookingStatus.CANCELLING, BookingStatus.CANCELLED);
+            var order = inOrder(bookingOutboxEventFactory, bookingTransactionService, flightClient);
+            order.verify(bookingOutboxEventFactory).prepareBookingCancelled(pending);
+            order.verify(bookingTransactionService).transitionStatus(
+                    BOOKING_ID, BookingStatus.PENDING, BookingStatus.CANCELLING);
+            order.verify(flightClient).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+            order.verify(bookingTransactionService).completeCancellation(eq(BOOKING_ID), argThat(prepared ->
+                    prepared.payload().bookingId().equals(BOOKING_ID)
+                            && prepared.payload().userId().equals(USER_ID)));
         }
 
         @Test
@@ -528,7 +544,102 @@ class BookingServiceImplTest {
 
             // CANCELLING → CANCELLED must NOT be called — leave in CANCELLING
             verify(bookingTransactionService, never())
-                    .transitionStatus(BOOKING_ID, BookingStatus.CANCELLING, BookingStatus.CANCELLED);
+                    .completeCancellation(any(), any());
+        }
+
+        @Test
+        void whenInitialSnapshotIsCancelled_shouldReplayBeforePreparingJson() {
+            Booking cancelled = aClaimWith(BookingStatus.CANCELLED);
+            BookingResponse response = BookingResponse.builder().id(BOOKING_ID)
+                    .status(BookingStatus.CANCELLED).build();
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID)).thenReturn(Optional.of(cancelled));
+            when(bookingMapper.toResponse(cancelled)).thenReturn(response);
+
+            assertThat(bookingService.cancelBooking(BOOKING_ID, USER_ID)).isSameAs(response);
+
+            verifyNoInteractions(bookingOutboxEventFactory, bookingTransactionService, flightClient);
+        }
+
+        @ParameterizedTest
+        @EnumSource(value = BookingStatus.class, names = {"PENDING", "CANCELLED"}, mode = EnumSource.Mode.EXCLUDE)
+        void whenInitialStateIsIneligible_shouldRejectBeforePreparingJson(BookingStatus status) {
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID))
+                    .thenReturn(Optional.of(aClaimWith(status)));
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(status == BookingStatus.CONFIRMED || status == BookingStatus.CANCELLING
+                            ? ConflictException.class : BookingStateException.class);
+
+            verifyNoInteractions(bookingOutboxEventFactory, bookingTransactionService, flightClient);
+        }
+
+        @Test
+        void whenBookingIsNotOwnedOrMissing_shouldNotPrepareClaimOrRelease() {
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID)).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(RecordNotFoundException.class);
+
+            verifyNoInteractions(bookingOutboxEventFactory, bookingTransactionService, flightClient);
+        }
+
+        @Test
+        void whenSerializationFails_shouldNotClaimOrRelease() {
+            Booking pending = aClaimWith(BookingStatus.PENDING);
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID)).thenReturn(Optional.of(pending));
+            doThrow(new IllegalStateException("Failed to serialize booking outbox payload"))
+                    .when(bookingOutboxEventFactory).prepareBookingCancelled(pending);
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(IllegalStateException.class);
+
+            verifyNoInteractions(bookingTransactionService, flightClient);
+        }
+
+        @Test
+        void whenPaymentWindowWinsClaim_shouldRejectWithoutReleaseOrCompletion() {
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID))
+                    .thenReturn(Optional.of(aClaimWith(BookingStatus.PENDING)));
+            when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.PENDING, BookingStatus.CANCELLING))
+                    .thenReturn(false);
+            when(bookingRepository.findById(BOOKING_ID))
+                    .thenReturn(Optional.of(aClaimWith(BookingStatus.PAYMENT_PENDING)));
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(BookingStateException.class);
+
+            verifyNoInteractions(flightClient);
+            verify(bookingTransactionService, never()).completeCancellation(any(), any());
+        }
+
+        @Test
+        void whenFinalCasLoses_shouldReportReconciliationWithoutRetryingRelease() {
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID))
+                    .thenReturn(Optional.of(aClaimWith(BookingStatus.PENDING)));
+            when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.PENDING, BookingStatus.CANCELLING))
+                    .thenReturn(true);
+            when(bookingTransactionService.completeCancellation(eq(BOOKING_ID), any(PreparedBookingCancelledPayload.class)))
+                    .thenReturn(false);
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(BookingReconciliationException.class);
+
+            verify(flightClient, times(1)).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+        }
+
+        @Test
+        void whenCompletionThrows_shouldPropagateWithoutRetryingRelease() {
+            when(bookingRepository.findByIdAndUserId(BOOKING_ID, USER_ID))
+                    .thenReturn(Optional.of(aClaimWith(BookingStatus.PENDING)));
+            when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.PENDING, BookingStatus.CANCELLING))
+                    .thenReturn(true);
+            when(bookingTransactionService.completeCancellation(eq(BOOKING_ID), any(PreparedBookingCancelledPayload.class)))
+                    .thenThrow(new IllegalStateException("Outbox insert failed"));
+
+            assertThatThrownBy(() -> bookingService.cancelBooking(BOOKING_ID, USER_ID))
+                    .isInstanceOf(IllegalStateException.class);
+
+            verify(flightClient, times(1)).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
         }
     }
 

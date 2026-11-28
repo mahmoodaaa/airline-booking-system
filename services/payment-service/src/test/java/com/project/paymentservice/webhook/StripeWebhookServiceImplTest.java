@@ -6,6 +6,7 @@ import com.project.paymentservice.service.impl.StripeWebhookServiceImpl;
 import com.project.paymentservice.webhook.handler.StripeCheckoutCompletedHandler;
 import com.project.paymentservice.webhook.handler.StripeCheckoutExpiredHandler;
 import com.project.paymentservice.webhook.stripe.StripeWebhookVerifier;
+import com.project.paymentservice.webhook.stripe.StripeWebhookInProgressException;
 import com.stripe.model.Event;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -148,7 +149,7 @@ class StripeWebhookServiceImplTest {
     // ============================================================
 
     @Test
-    void shouldIgnoreEventAlreadyInProgress() {
+    void shouldRejectEventAlreadyInProgressWithoutChangingOwnerState() {
 
         byte[] body = "{}".getBytes(StandardCharsets.UTF_8);
 
@@ -163,11 +164,14 @@ class StripeWebhookServiceImplTest {
                 .thenReturn(WebhookProcessingDecision.IN_PROGRESS);
 
 
-        service.processWebhook(body, "signature");
+        assertThrows(StripeWebhookInProgressException.class,
+                () -> service.processWebhook(body, "signature"));
 
 
         verify(completedHandler, never()).handle(any());
+        verify(expiredHandler, never()).handle(any());
         verify(webhookTransactionService, never()).markProcessed(anyString());
+        verify(webhookTransactionService, never()).markFailed(anyString(), anyString());
     }
 
 

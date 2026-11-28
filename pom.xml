@@ -84,6 +84,20 @@
 
             <plugins>
 
+                <!-- Keep private IDE/local settings out of every module's packaged JAR. -->
+                <plugin>
+                    <groupId>org.apache.maven.plugins</groupId>
+                    <artifactId>maven-jar-plugin</artifactId>
+                    <version>3.4.2</version>
+                    <configuration>
+                        <excludes>
+                            <exclude>**/application-local.properties</exclude>
+                            <exclude>**/application-local.yml</exclude>
+                            <exclude>**/application-local.yaml</exclude>
+                        </excludes>
+                    </configuration>
+                </plugin>
+
                 <plugin>
 
                     <groupId>org.apache.maven.plugins</groupId>

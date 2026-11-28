@@ -1,6 +1,7 @@
 package com.project.paymentservice.service;
 
 import com.project.paymentservice.entity.Payment;
+import com.project.paymentservice.service.model.RefundClaim;
 import com.project.paymentservice.entity.PaymentAttempt;
 import com.project.paymentservice.entity.PaymentIdempotencyRecord;
 import com.project.paymentservice.enums.PaymentMethodType;
@@ -300,10 +301,15 @@ public interface PaymentTransactionService {
      * Returns empty Optional when:
      *   - refundStatus == SUCCEEDED  (already done, no-op)
      *   - refundStatus == FAILED     (manual intervention needed)
-     *   - refundStatus == PENDING    (concurrent refund in progress)
      *   - preconditions not met
+     * A recent PENDING claim throws ConflictException so a webhook retry does
+     * not acknowledge unfinished work. Stale PENDING claims authorize reads only.
      */
-    Optional<Payment> claimRejectedBookingRefund(UUID paymentId);
+    // A stale PENDING or UNKNOWN claim authorizes reads only; only NOT_STARTED may create.
+    Optional<RefundClaim> claimRejectedBookingRefund(UUID paymentId);
+
+    /** Durably retains a known provider reference before finalizing its observed outcome. */
+    void recordRefundReference(UUID paymentId, String providerRefundId);
 
 
     /**
@@ -319,7 +325,8 @@ public interface PaymentTransactionService {
      *
      * Transition: PENDING -> UNKNOWN
      *
-     * The same idempotency key will be reused on the next retry.
+     * Retains any known provider reference. Later retries read the existing refund;
+     * an unresolved claim never authorizes a second provider creation request.
      */
     Payment markRefundUnknown(UUID paymentId, String error);
 

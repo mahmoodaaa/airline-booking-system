@@ -10,6 +10,8 @@ import com.project.bookingservice.entity.Booking;
 import com.project.bookingservice.enums.BookingStatus;
 import com.project.bookingservice.exception.*;
 import com.project.bookingservice.mapper.BookingMapper;
+import com.project.bookingservice.outbox.BookingOutboxEventFactory;
+import com.project.bookingservice.outbox.event.PreparedBookingCancelledPayload;
 import com.project.bookingservice.repository.BookingRepository;
 import com.project.bookingservice.service.BookingService;
 import com.project.bookingservice.service.BookingTransactionService;
@@ -46,6 +48,7 @@ public class BookingServiceImpl implements BookingService {
         private final RequestHashService requestHashService;
         private final FlightClient flightClient;
         private final BookingMapper bookingMapper;
+        private final BookingOutboxEventFactory bookingOutboxEventFactory;
 
         // ============================================================
         // CUSTOMER — Create
@@ -240,6 +243,13 @@ public class BookingServiceImpl implements BookingService {
                                 .orElseThrow(() -> new RecordNotFoundException(
                                                 "Booking not found or access denied: " + bookingId));
 
+                if (booking.getStatus() != BookingStatus.PENDING) {
+                        return handleNonPendingCancellation(booking);
+                }
+
+                PreparedBookingCancelledPayload preparedPayload =
+                        bookingOutboxEventFactory.prepareBookingCancelled(booking);
+
                 // Atomic: PENDING → CANCELLING
                 // If 0 rows updated: Scheduler already expired it, or another cancel won
                 boolean claimed = bookingTransactionService.transitionStatus(
@@ -250,22 +260,7 @@ public class BookingServiceImpl implements BookingService {
                                         .orElseThrow(() -> new RecordNotFoundException(
                                                         "Booking not found: " + bookingId));
 
-                        if (current.getStatus() == BookingStatus.CANCELLED) {
-                                return bookingMapper.toResponse(current);
-                        }
-
-                        if (current.getStatus() == BookingStatus.CONFIRMED) {
-                                throw new ConflictException(
-                                                "A CONFIRMED booking cannot be cancelled through this endpoint.");
-                        }
-
-                        if (current.getStatus() == BookingStatus.CANCELLING) {
-                                throw new ConflictException(
-                                                "Booking cancellation is already in progress");
-                        }
-
-                        throw new BookingStateException(
-                                        "Booking cannot be cancelled from status: " + current.getStatus());
+                        return handleNonPendingCancellation(current);
                 }
 
                 int passengerCount = booking.getPassengerCount();
@@ -286,8 +281,7 @@ public class BookingServiceImpl implements BookingService {
                 }
 
                 // CANCELLING → CANCELLED
-                boolean completed = bookingTransactionService.transitionStatus(
-                                bookingId, BookingStatus.CANCELLING, BookingStatus.CANCELLED);
+                boolean completed = bookingTransactionService.completeCancellation(bookingId, preparedPayload);
 
                 if (!completed) {
 
@@ -305,6 +299,20 @@ public class BookingServiceImpl implements BookingService {
 
                 log.info("Booking {} cancelled successfully", bookingId);
                 return bookingMapper.toResponse(cancelled);
+        }
+
+        private BookingResponse handleNonPendingCancellation(Booking booking) {
+                if (booking.getStatus() == BookingStatus.CANCELLED) {
+                        return bookingMapper.toResponse(booking);
+                }
+                if (booking.getStatus() == BookingStatus.CONFIRMED) {
+                        throw new ConflictException(
+                                        "A CONFIRMED booking cannot be cancelled through this endpoint.");
+                }
+                if (booking.getStatus() == BookingStatus.CANCELLING) {
+                        throw new ConflictException("Booking cancellation is already in progress");
+                }
+                throw new BookingStateException("Booking cannot be cancelled from status: " + booking.getStatus());
         }
 
         // ============================================================
