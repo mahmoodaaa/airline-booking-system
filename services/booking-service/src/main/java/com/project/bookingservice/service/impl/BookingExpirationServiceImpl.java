@@ -3,6 +3,8 @@ package com.project.bookingservice.service.impl;
 import com.project.bookingservice.client.FlightClient;
 import com.project.bookingservice.entity.Booking;
 import com.project.bookingservice.enums.BookingStatus;
+import com.project.bookingservice.outbox.BookingOutboxEventFactory;
+import com.project.bookingservice.outbox.event.PreparedBookingExpiredPayload;
 import com.project.bookingservice.repository.BookingRepository;
 import com.project.bookingservice.service.BookingExpirationService;
 import com.project.bookingservice.service.BookingTransactionService;
@@ -26,6 +28,7 @@ public class BookingExpirationServiceImpl implements BookingExpirationService {
     private final BookingRepository bookingRepository;
     private final BookingTransactionService bookingTransactionService;
     private final FlightClient flightClient;
+    private final BookingOutboxEventFactory bookingOutboxEventFactory;
 
     @Override
     public void expireDueBookings() {
@@ -82,6 +85,9 @@ public class BookingExpirationServiceImpl implements BookingExpirationService {
             return;
         }
 
+        // Validate and serialize before either the durable claim or the remote side effect.
+        PreparedBookingExpiredPayload preparedPayload = bookingOutboxEventFactory.prepareBookingExpired(booking);
+
         // Atomic claim.
         // If confirmation/cancellation/another worker already won,
         // this returns false and no external release call occurs.
@@ -118,11 +124,7 @@ public class BookingExpirationServiceImpl implements BookingExpirationService {
             return;
         }
 
-        boolean completed = bookingTransactionService.transitionStatus(
-                booking.getId(),
-                BookingStatus.EXPIRING,
-                BookingStatus.EXPIRED
-        );
+        boolean completed = bookingTransactionService.completeExpiry(booking.getId(), preparedPayload);
 
         if (!completed) {
 

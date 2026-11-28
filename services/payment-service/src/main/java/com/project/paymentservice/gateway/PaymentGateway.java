@@ -4,6 +4,8 @@ import com.project.paymentservice.gateway.exception.GatewayAmbiguousException;
 import com.project.paymentservice.gateway.exception.GatewayDefinitiveException;
 import com.project.paymentservice.gateway.model.CheckoutRequest;
 import com.project.paymentservice.gateway.model.CheckoutResult;
+import com.project.paymentservice.gateway.model.RefundResult;
+import java.util.Optional;
 
 import com.project.paymentservice.enums.PaymentProvider;
 
@@ -21,7 +23,8 @@ import com.project.paymentservice.enums.PaymentProvider;
  * AMBIGUOUS OUTCOME
  * → GatewayAmbiguousException
  *
- * refundFullPayment follows the same three-outcome contract.
+ * Refund creation returns a provider observation: succeeded, unresolved, or failed.
+ * Request errors retain the definitive/ambiguous exception distinction.
  *
  * Provider network calls must run outside DB transactions.
  */
@@ -48,16 +51,20 @@ public interface PaymentGateway {
     /**
      * Issues a full refund for a previously captured payment.
      *
-     * The same {@code idempotencyKey} must be used on every retry
-     * so the provider deduplicates repeated calls safely.
+     * Creation is authorized only by the first refund claim. Keep a stable
+     * idempotency key; later claims read existing provider state using findRefund.
      *
      * @param providerPaymentId provider's PaymentIntent / charge identifier
      * @param idempotencyKey    stable deterministic key; never regenerated across retries
-     * @return providerRefundId from the provider
+     * @return provider reference and observed outcome; object creation alone is not success
      * @throws GatewayDefinitiveException when the provider definitively rejects the refund
      * @throws GatewayAmbiguousException  when the outcome is unknown
      */
-    String refundFullPayment(String providerPaymentId, String idempotencyKey);
+    RefundResult refundFullPayment(String providerPaymentId, String idempotencyKey);
+
+    /** Reads an existing refund. A missing result never authorizes another creation request. */
+    Optional<RefundResult> findRefund(
+            String providerPaymentId, String providerRefundId, String idempotencyKey);
 
 }
 

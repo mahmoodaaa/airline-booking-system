@@ -2,6 +2,8 @@ package com.project.bookingservice.service;
 
 import com.project.bookingservice.entity.Booking;
 import com.project.bookingservice.enums.BookingStatus;
+import com.project.bookingservice.outbox.event.PreparedBookingExpiredPayload;
+import com.project.bookingservice.outbox.event.PreparedBookingCancelledPayload;
 
 import java.time.LocalDateTime;
 import java.util.UUID;
@@ -30,18 +32,37 @@ public interface BookingTransactionService {
     /**
      * Atomic state transition: UPDATE WHERE status = expectedStatus.
      * Returns true if exactly one row was updated (we "own" the transition).
+     * CONFIRMED, EXPIRED and CANCELLED require their dedicated semantic methods.
      */
     boolean transitionStatus(UUID bookingId, BookingStatus expectedStatus, BookingStatus newStatus);
 
     /**
-     * Atomically confirms a financially successful payment.
+     * Atomically confirms a financially successful payment and appends
+     * {@code BookingConfirmed} to the outbox in the same transaction.
      * <p>
      * Rules:
      * - current status must be PAYMENT_PENDING
      * - effective expiresAt must still be > now
+     * - paymentId is still null
      * - sets paymentId + confirmedAt
+     * - CAS win + outbox insert commit together; unexpected duplicate outbox
+     *   after a CAS win rolls the transaction back
      */
     boolean confirmPayment(UUID bookingId, UUID paymentId, LocalDateTime now);
+
+    /**
+     * After successful Flight release, atomically transitions EXPIRING -> EXPIRED
+     * and appends BookingExpired using the payload serialized before the claim.
+     * A payload mismatch or outbox failure rolls back the final transition.
+     */
+    boolean completeExpiry(UUID bookingId, PreparedBookingExpiredPayload preparedPayload);
+
+    /**
+     * After successful Flight release, atomically transitions CANCELLING -> CANCELLED
+     * and appends BookingCancelled using the payload serialized before the claim.
+     * A payload mismatch or outbox failure rolls back the final transition.
+     */
+    boolean completeCancellation(UUID bookingId, PreparedBookingCancelledPayload preparedPayload);
 
     /**
      * Atomically starts the protected payment window.
@@ -58,5 +79,7 @@ public interface BookingTransactionService {
      * as an idempotent replay and MUST NOT extend expiresAt.
      */
     boolean startPaymentWindow(UUID bookingId, UUID userId, LocalDateTime newExpiresAt, LocalDateTime now);
+
+
 
 }

@@ -170,10 +170,7 @@ public class Booking {
     )
     private LocalDateTime createdAt;
 
-    @Column(
-            name = "updated_at",
-            nullable = false
-    )
+    @Column(name = "updated_at", nullable = false )
     private LocalDateTime updatedAt;
 
     @PrePersist
