@@ -5,7 +5,7 @@ $secretDirectory = Join-Path $PSScriptRoot '.secrets'
 New-Item -ItemType Directory -Path $secretDirectory -Force | Out-Null
 $generator = [System.Security.Cryptography.RandomNumberGenerator]::Create()
 try {
-    foreach ($service in @('auth', 'flight', 'booking', 'payment')) {
+    foreach ($service in @('auth', 'flight', 'booking', 'payment', 'notification')) {
         $secretPath = Join-Path $secretDirectory ($service + '_db_password.txt')
         if (-not (Test-Path -LiteralPath $secretPath)) {
             $bytes = New-Object byte[] 32

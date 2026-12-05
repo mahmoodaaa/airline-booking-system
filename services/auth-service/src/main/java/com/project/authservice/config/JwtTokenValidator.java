@@ -11,10 +11,12 @@ import org.springframework.lang.NonNull;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.context.SecurityContextHolder;
 import org.springframework.security.core.userdetails.UserDetails;
+import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
 import java.io.IOException;
+import java.util.List;
 
 @Slf4j
 @Component
@@ -61,9 +63,21 @@ public class JwtTokenValidator extends OncePerRequestFilter {
 
         String token = header.substring(7);
 
+        if (requestURI.startsWith("/internal/")) {
+            if (!authenticateNotificationService(token, response)) return;
+            filterChain.doFilter(request, response);
+            return;
+        }
+
         try {
             if (jwtProvider.isTokenExpired(token)) {
                 response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Token expired");
+                return;
+            }
+
+            // SERVICE credentials must never become a CUSTOMER/ADMIN by supplying an email claim.
+            if (jwtProvider.isServiceToken(token)) {
+                response.sendError(HttpServletResponse.SC_FORBIDDEN, "Service access denied");
                 return;
             }
 
@@ -83,5 +97,25 @@ public class JwtTokenValidator extends OncePerRequestFilter {
         }
 
         filterChain.doFilter(request, response);
+    }
+
+    private boolean authenticateNotificationService(String token, HttpServletResponse response) throws IOException {
+        try {
+            var claims = jwtProvider.validateServiceToken(token);
+            if (!"SERVICE".equals(claims.get("role", String.class))
+                    || !"SERVICE".equals(claims.get("type", String.class))
+                    || !"notification-service".equals(claims.getSubject())) {
+                response.sendError(HttpServletResponse.SC_FORBIDDEN, "Service access denied");
+                return false;
+            }
+            var authentication = new UsernamePasswordAuthenticationToken("notification-service", null,
+                    List.of(new SimpleGrantedAuthority("SERVICE")));
+            SecurityContextHolder.getContext().setAuthentication(authentication);
+            return true;
+        } catch (io.jsonwebtoken.JwtException | IllegalArgumentException ex) {
+            // No token contents, parser messages, email or provider exception in response/logs.
+            response.sendError(HttpServletResponse.SC_UNAUTHORIZED, "Invalid service token");
+            return false;
+        }
     }
 }

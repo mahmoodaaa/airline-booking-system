@@ -2,6 +2,7 @@ package com.project.authservice.config;
 
 import io.jsonwebtoken.Claims;
 import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.JwtException;
 import io.jsonwebtoken.security.Keys;
 import lombok.RequiredArgsConstructor;
 import org.springframework.security.core.Authentication;
@@ -13,6 +14,7 @@ import java.util.Collection;
 import java.util.Date;
 import java.util.Set;
 import java.util.stream.Collectors;
+import java.nio.charset.StandardCharsets;
 
 @Service
 @RequiredArgsConstructor
@@ -62,6 +64,21 @@ public class JwtProvider {
     public boolean isTokenExpired(String jwt) {
         Date expiration = extractClaims(jwt).getExpiration();
         return expiration.before(new Date());
+    }
+
+    /** Internal SERVICE tokens use the existing services' UTF-8 signing-key convention. */
+    public Claims validateServiceToken(String token) {
+        Claims claims = Jwts.parser()
+                .verifyWith(Keys.hmacShaKeyFor(jwtConstant.getSecretKey().getBytes(StandardCharsets.UTF_8)))
+                .build().parseSignedClaims(token).getPayload();
+        if (claims.getExpiration() == null) throw new JwtException("Service token requires expiration");
+        return claims;
+    }
+
+    public boolean isServiceToken(String token) {
+        Claims claims = extractClaims(token);
+        return "SERVICE".equals(claims.get("role", String.class))
+                || "SERVICE".equals(claims.get("type", String.class));
     }
 
     private Claims extractClaims(String token) {

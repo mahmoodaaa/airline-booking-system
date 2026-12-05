@@ -148,6 +148,10 @@ public class AuthServiceImpl implements AuthService {
                 throw new UnauthorizedException("Refresh token has expired. Please login again.");
             }
 
+            if (jwtProvider.isServiceToken(refreshToken)) {
+                throw new UnauthorizedException("Service tokens cannot refresh user sessions");
+            }
+
             String email = jwtProvider.getEmailFromJwtToken(refreshToken);
             User user = userRepository.findByEmail(email)
                     .orElseThrow(() -> new RecordNotFoundException("User not found: " + email));

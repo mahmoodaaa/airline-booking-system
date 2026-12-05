@@ -52,6 +52,35 @@ services:
     ports: ['127.0.0.1:${PAYMENT_DB_PORT:-15435}:5432']
     volumes: [payment_data:/var/lib/postgresql/data]
 
+  # Sprint 7 foundation: independent, initially empty Notification database.
+  notification-db:
+    <<: *postgres
+    profiles: [notifications]
+    environment:
+      POSTGRES_DB: notification_db
+      POSTGRES_USER: notification_owner
+      POSTGRES_PASSWORD_FILE: /run/secrets/notification_db_password
+    secrets: [notification_db_password]
+    ports: ['127.0.0.1:${NOTIFICATION_DB_PORT:-15436}:5432']
+    volumes: [notification_data:/var/lib/postgresql/data]
+
+  # Capture only: no forwarding/relay settings or credentials.
+  mailpit:
+    image: ${MAILPIT_IMAGE:-axllent/mailpit:v1.34.0}
+    profiles: [notifications]
+    ports:
+      - '127.0.0.1:${MAILPIT_SMTP_PORT:-1025}:1025'
+      - '127.0.0.1:${MAILPIT_UI_PORT:-8025}:8025'
+    environment:
+      MP_DATABASE: /data/mailpit.db
+    volumes: [mailpit_data:/data]
+    healthcheck:
+      test: [CMD, /mailpit, readyz]
+      interval: 5s
+      timeout: 3s
+      retries: 12
+      start_period: 5s
+
   kafka:
     image: ${KAFKA_IMAGE:-apache/kafka:4.2.1}
     ports: ['127.0.0.1:${KAFKA_HOST_PORT:-19092}:9094']
@@ -89,10 +118,14 @@ secrets:
     file: ./.secrets/booking_db_password.txt
   payment_db_password:
     file: ./.secrets/payment_db_password.txt
+  notification_db_password:
+    file: ./.secrets/notification_db_password.txt
 
 volumes:
   auth_data:
   flight_data:
   booking_data:
   payment_data:
+  notification_data:
+  mailpit_data:
   kafka_data:
