@@ -1,7 +1,7 @@
 # Incremental development infrastructure
 
 Run Spring Boot applications from IntelliJ on the host. Docker runs infrastructure only.
-No application images or production consumers are included here. Booking and Payment
+No application images or production deployment are included here. Booking and Payment
 Publishers are disabled by default; starting infrastructure alone does not publish events.
 
 ## Existing data stays where it is
@@ -11,8 +11,9 @@ Auth, Flight, Booking and Payment already target that server. Gateway has no dat
 Leave those configurations and databases unchanged to keep using existing development data.
 
 Compose project `airline-dev-infra` creates **separate, initially empty** databases on
-15432–15435 and separately named volumes. The optional `databases` profile makes the
-choice explicit. No host data directory, existing volume, dump, restore or init SQL is used.
+15432–15435 and separately named volumes. Sprint 7 adds a NEW Notification database on
+15436 under the separate `notifications` profile. The optional profiles make the choice
+explicit. No host data directory, existing volume, dump, restore or init SQL is used.
 Do not switch an existing IDE run configuration to these databases unintentionally.
 
 | Application | Host app port | Existing DB | Optional Docker URL | Docker user |
@@ -21,6 +22,7 @@ Do not switch an existing IDE run configuration to these databases unintentional
 | Flight | 7172 | `localhost:5432/flight_db` | `jdbc:postgresql://localhost:15433/flight_db` | `flight_owner` |
 | Booking | 7173 | `localhost:5432/booking_db` | `jdbc:postgresql://localhost:15434/booking_db` | `booking_owner` |
 | Payment | 7174 | `localhost:5432/payment_db` | `jdbc:postgresql://localhost:15435/payment_db` | `payment_owner` |
+| Notification | 7175 | none; new service | `jdbc:postgresql://localhost:15436/notification_db` | `notification_owner` |
 | API Gateway | 8080 | none | none | none |
 
 Each service gets its own PostgreSQL container, credentials and volume. These are isolated
@@ -145,8 +147,9 @@ immediate resend. Producer idempotence does not remove the need for at-least-onc
 
 Timing can be changed through `booking.outbox.publisher.*` Spring properties (including
 `fixed-delay` and `initial-delay`). Keep the scheduling pool at least 2 when enabling the
-Publisher alongside BookingCleanupJob. Published events are retained; no retention worker,
-DLQ or Notification consumer is installed. Payment has its own equivalent Publisher.
+Publisher alongside BookingCleanupJob. Published events are retained; no retention worker
+or DLQ is installed. Payment has its own equivalent Publisher. Notification ingestion is
+an independently enabled application introduced in Sprint 7 Phase 2, described below.
 
 The publisher store deliberately fences ACK/retry using `PROCESSING + lockToken`, not
 the lease deadline. An expired but unrecovered claim may still record its real ACK,
@@ -176,11 +179,12 @@ or deletes records. If using an env file, pass the same file explicitly:
 & ./infra/dev/Initialize-Topics.ps1 -EnvFile ./infra/dev/.env
 ```
 
-Payment's Windows database at `localhost:5432/payment_db` is still unbaselined and has NOT
-been migrated by this work. Do not start the new Payment service against it yet. The
-[separate adoption procedure](../../docs/SPRINT-6/PAYMENT_DATABASE_ADOPTION.md) requires
-explicit approval and a backup/restore rehearsal. Publisher code completion does not
-mean that the existing Windows database has been upgraded.
+The original Sprint 6 verification did not migrate Windows `payment_db`. On 2026-12-04,
+the user's separate approved local reset initialized that canonical database with the
+official Flyway V1/V2 migrations, then passed Hibernate validation and Payment health.
+No automatic baseline was used. This machine-specific result does not migrate another
+developer's database: follow the [separate adoption procedure](../../docs/SPRINT-6/PAYMENT_DATABASE_ADOPTION.md)
+or use a new isolated database with explicit approval. Existing backups remain outside Git.
 
 For an intentionally NEW isolated development Payment database, create a separate IDE
 run configuration, using the Docker database URL and its privately stored password:
@@ -215,4 +219,155 @@ The Payment Kafka integration tests include verified signed Checkout success, du
 webhook handling, an unresolved refund followed by a GET-verified success without another
 refund creation, and real Kafka delivery of both committed financial events. Broker outage,
 ACK persistence failure, multiple instances, ordering and fencing use isolated containers.
-No production consumer or Payment-to-Booking Kafka synchronization is installed.
+Payment-to-Booking synchronization remains synchronous REST. Notification consumption is
+introduced separately in Sprint 7 Phase 2; it does not replace financial commands.
+
+## Notification foundation (Sprint 7 Phase 1)
+
+The approved plan is [SPRINT7_REFERENCE.md](../../docs/SPRINT-7/SPRINT7_REFERENCE.md).
+Phase 1 provides the module, three Notification-owned tables, Flyway V1, local Mailpit,
+and configuration guards. Phase 2 adds durable Kafka ingestion and V2's semantic envelope.
+It does **not** implement Auth contact resolution, rendered templates, an email worker or
+delivery scheduler. Both execution flags are false by default; explicit consumer
+enablement now works, while enabling delivery is still rejected.
+
+Start only the NEW Notification database and Mailpit, leaving existing service databases
+and volumes unchanged:
+
+```powershell
+& ./infra/dev/Initialize-Secrets.ps1
+docker compose -f infra/dev/compose.yml --profile notifications config --quiet
+docker compose -f infra/dev/compose.yml --profile notifications up -d --wait notification-db mailpit
+docker compose -f infra/dev/compose.yml --profile notifications ps notification-db mailpit
+```
+
+The password helper also knows Notification and never overwrites existing secret files.
+This profile reuses the existing PostgreSQL 17.12 image, adds `notification_data` and
+`mailpit_data` volumes, and pins Mailpit to `axllent/mailpit:v1.34.0`. No forwarding or
+relay configuration is supplied. New named volumes retain their own data across restarts.
+It does not initialize, baseline or migrate the Windows Payment database.
+
+Use a **new** IntelliJ run configuration for `NotificationServiceApplication`, or run
+from the repository root after setting these environment variables:
+
+```powershell
+$env:NOTIFICATION_DB_URL = 'jdbc:postgresql://127.0.0.1:15436/notification_db'
+$env:NOTIFICATION_DB_USERNAME = 'notification_owner'
+$env:NOTIFICATION_DB_PASSWORD = [System.IO.File]::ReadAllText((Join-Path (Get-Location) 'infra/dev/.secrets/notification_db_password.txt')).Trim()
+mvn -pl services/notification-service spring-boot:run
+```
+
+The password is assigned to the process environment without printing its value. Do not
+paste it into committed files or command-line arguments. There is no default database
+password. Keep the configured database set to the new Notification database.
+Flyway baseline-on-migrate is false; clean is disabled; V1/V2 run on an empty Notification
+database. Existing Notification V1 applies V2 without resetting rows. V1 was not edited.
+A nonempty schema with no history is rejected rather than baselined.
+
+Default application address: `http://127.0.0.1:7175/actuator/health`. Only health is exposed,
+without details; no notification/customer API is implemented. SMTP and Kafka are not
+required for disabled startup, but Notification PostgreSQL is required for Flyway/persistence.
+No Auth URL, JWT, Stripe settings or real SMTP credentials are needed in Phase 1.
+
+Mailpit UI: `http://127.0.0.1:8025`; host SMTP: `127.0.0.1:1025`; container SMTP: `mailpit:1025`.
+The application accepts only loopback/`mailpit` SMTP host names and `MAILPIT` /
+`local-mailpit` settings, with bounded connection/read/write timeouts. A remote SMTP
+host, real destination or startup SMTP connection probe is rejected. This guard prevents
+accidental remote configuration; it does not prove a loopback process is Mailpit. Keep
+Mailpit relay/forwarding disabled. Real SMTP is a PLANNED final Sprint 7 phase, requiring
+Mailpit E2E approval first; it is not implemented or enabled in the current service.
+
+If `.env` changes Notification DB or Mailpit host ports, set `NOTIFICATION_DB_URL` and
+`NOTIFICATION_SMTP_PORT` consistently for the application. `.env.example` lists the safe
+non-secret defaults. Use `--env-file infra/dev/.env` consistently when selected.
+
+Verify the current Notification suite, including Phase 1 regression:
+
+```powershell
+mvn -pl services/notification-service -am verify
+```
+
+Surefire runs configuration, validation and listener unit tests; Failsafe runs
+`NotificationFoundationIT`, `NotificationIngestionIT` and `NotificationKafkaIngestionIT`
+after packaging. Failsafe uses the original main classes
+directory because the executable Boot JAR nests its classes. Testcontainers starts
+PostgreSQL 17.12 and Mailpit on random ports, never the Compose or Windows databases.
+The Spring application is tested with deliberately unreachable Kafka and SMTP addresses.
+A separate test-only sender checks actual Mailpit capture; this is not a production worker.
+Phase 2 tests also use a real isolated Kafka 4.2.1 container. No domain-email delivery
+pipeline is implemented or claimed yet.
+
+Stop these two services without deleting data:
+
+```powershell
+docker compose -f infra/dev/compose.yml --profile notifications stop notification-db mailpit
+```
+
+Do not run `down --volumes`, volume prune or change existing IDE service database URLs.
+
+## Notification durable Kafka ingestion (Sprint 7 Phase 2)
+
+Select the NEW Notification database as described above. Start the existing local Kafka
+infrastructure and provision the two existing topics safely:
+
+```powershell
+docker compose -f infra/dev/compose.yml up -d --wait kafka
+& ./infra/dev/Initialize-Topics.ps1
+$env:KAFKA_BOOTSTRAP_SERVERS = 'localhost:19092'
+$env:NOTIFICATION_CONSUMER_ENABLED = 'true'
+$env:NOTIFICATION_CONSUMER_GROUP_ID = 'notification-service-local-v1'
+$env:NOTIFICATION_DELIVERY_ENABLED = 'false'
+mvn -pl services/notification-service spring-boot:run
+```
+
+Keep the group stable across restarts and shared by instances using the SAME Notification
+database. Different environments need separate stable groups and separate databases.
+Do not reset offsets on startup, create a random group per instance, or reuse committed
+group offsets with a lost/empty Notification database without a reviewed restore/replay plan.
+
+Explicit enablement now creates the raw-byte listener for `booking.events.v1` and
+`payment.events.v1`. It validates the five existing v1 contracts and commits one inbox
+entry plus one PENDING email intent before acknowledging the Kafka offset. PostgreSQL
+unique constraints arbitrate concurrent duplicate eventIds. Matching semantic replays
+create no extra intent; conflicts and invalid input are durably quarantined. The original
+payload remains intact, while V2 stores a separately normalized semantic envelope for
+comparison, including precise timestamps. Pre-existing/manual NULL comparison rows are
+quarantined as `LEGACY_INBOX_UNVERIFIABLE` on replay rather than guessed to match.
+
+Malformed UTF-8/JSON, tombstones, unsupported contracts and identity mismatches are stored
+as raw bytes in `rejected_messages`, idempotently by topic/partition/offset. A reused
+coordinate with different bytes is not acknowledged and does not overwrite evidence.
+Database/COMMIT failures are never converted into invalid-input quarantine or a successful
+error-handler recovery. They retry with a one-second pause by default, indefinitely,
+without acknowledging or skipping the failed record. The resume timer is internal Kafka
+backoff infrastructure, not an email scheduler.
+
+The custom factory forces byte-array deserializers, auto-commit off, one record per poll,
+manual immediate/synchronous acknowledgements, no asynchronous ACKs and no assignment
+offset commits. Boot properties attempting to enable auto-commit or String deserialization
+do not override these safety settings. `notification.consumer.retry-delay` is configurable
+between 1ms and 60s; use its 1s default for normal local operation.
+
+Inspect metadata without printing payloads or private recipient data:
+
+```sql
+SELECT event_id, event_type, topic, partition_id, offset_value, received_at
+FROM consumed_events ORDER BY received_at;
+
+SELECT status, count(*) FROM email_notifications GROUP BY status;
+
+SELECT topic, partition_id, offset_value, reason_code, rejected_at
+FROM rejected_messages ORDER BY rejected_at;
+```
+
+This stage performs no Auth lookup, recipient resolution, template rendering or SMTP
+delivery. Intents have no recipient/content snapshot yet. Mailpit sending remains disabled;
+trying to enable delivery still fails startup. Stop ingestion with a normal service shutdown
+or restart with `NOTIFICATION_CONSUMER_ENABLED=false`, retaining both database and group.
+
+The Kafka tests inspect committed broker offsets, force real PostgreSQL insertion and
+deferred COMMIT failures, and exceed the default error-recovery threshold without skipping.
+They stop/recreate consumers after a DB commit but before ACK for both valid and quarantined
+records, verify replay idempotency, and coordinate two real consumers on duplicate identity.
+All resets, SQL fault triggers and fixture schemas are confined to disposable test databases
+and the disposable Kafka broker, never the development Compose broker or Windows databases.

@@ -1,6 +1,7 @@
 # Build
 target/
 **/target/
+/services/*.zip
 
 # IntelliJ
 .idea/
@@ -11,6 +12,7 @@ target/
 
 # Environment / Secrets
 /infra/dev/.secrets/
+/services/notification-service/config/brevo-review.properties
 .env
 .env.*
 !.env.example

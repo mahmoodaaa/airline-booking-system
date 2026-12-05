@@ -21,6 +21,8 @@ import org.springframework.web.cors.CorsConfigurationSource;
 import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 
 import java.util.List;
+import org.springframework.http.HttpMethod;
+import org.springframework.security.authorization.AuthorizationDecision;
 
 @Configuration
 @EnableWebSecurity
@@ -57,6 +59,14 @@ public class SecurityConfig {
                 .authenticationProvider(authenticationProvider())
                 .addFilterBefore(jwtTokenValidator, UsernamePasswordAuthenticationFilter.class)
                 .authorizeHttpRequests(auth -> auth
+                        .requestMatchers(HttpMethod.GET, "/internal/users/*/notification-contact")
+                        .access((authentication, context) -> {
+                            var identity = authentication.get();
+                            boolean service = identity.getAuthorities().stream()
+                                    .anyMatch(a -> "SERVICE".equals(a.getAuthority()));
+                            return new AuthorizationDecision(service && "notification-service".equals(identity.getName()));
+                        })
+                        .requestMatchers("/internal/**").denyAll()
                         .requestMatchers(
                                 "/api/auth/**",
                                 "/swagger-ui/**",
