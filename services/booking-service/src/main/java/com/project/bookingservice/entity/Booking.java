@@ -67,6 +67,16 @@ public class Booking {
     @Column(name = "flight_number")
     private String flightNumber;
 
+    // Historical metadata from Flight.reserveSeats; deliberately no cross-database foreign key.
+    @Column(name = "airline_id_snapshot")
+    private UUID airlineIdSnapshot;
+
+    @Column(name = "airline_code_snapshot", length = 8)
+    private String airlineCodeSnapshot;
+
+    @Column(name = "airline_name_snapshot", length = 120)
+    private String airlineNameSnapshot;
+
     @Column(name = "origin_iata", length = 3)
     private String originIata;
 

@@ -1,6 +1,8 @@
 package com.project.flightservice.service.impl;
 
 import com.project.common.exception.ConflictException;
+import com.project.common.exception.BadRequestException;
+import java.time.ZoneId;
 import com.project.common.exception.RecordNotFoundException;
 import com.project.flightservice.dto.request.AirportRequest;
 import com.project.flightservice.dto.request.UpdateAirportStatusRequest;
@@ -28,6 +30,7 @@ public class AirportServiceImpl implements AirportService {
     @Override
     @Transactional
     public AirportResponse createAirport(AirportRequest request) {
+        validateTimezone(request.getTimezone());
         if (airportRepository.existsByIataCode(request.getIataCode().toUpperCase())) {
             throw new ConflictException("Airport with IATA code " + request.getIataCode().toUpperCase() + " already exists");
         }
@@ -63,6 +66,7 @@ public class AirportServiceImpl implements AirportService {
     @Override
     @Transactional
     public AirportResponse updateAirport(UUID id, AirportRequest request) {
+        validateTimezone(request.getTimezone());
         Airport airport = findAirportEntityById(id);
 
         if (!airport.getIataCode().equalsIgnoreCase(request.getIataCode())) {
@@ -96,6 +100,12 @@ public class AirportServiceImpl implements AirportService {
         Airport airport = findAirportEntityById(id);
         airport.setStatus(AirportStatus.INACTIVE);
         airportRepository.save(airport);
+    }
+
+    private static void validateTimezone(String timezone) {
+        if (timezone == null || !ZoneId.getAvailableZoneIds().contains(timezone)) {
+            throw new BadRequestException("Airport must have a valid IANA timezone");
+        }
     }
 
     private Airport findAirportEntityById(UUID id) {

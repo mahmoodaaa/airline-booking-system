@@ -52,7 +52,8 @@ public class JwtAuthenticationFilter implements GlobalFilter, Ordered {
     // Everything else with a pattern below is ADMIN-only
     private static final List<String> ADMIN_ONLY_PREFIXES = List.of(
             "/api/airports",
-            "/api/aircraft"
+            "/api/aircraft",
+            "/api/airlines"
     );
 
     // These flight paths are ADMIN-only for mutating methods (POST/PUT/DELETE/PATCH)

@@ -31,7 +31,13 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDate;
 import java.time.LocalDateTime;
-import java.time.LocalTime;
+import java.time.ZoneId;
+import java.time.ZoneOffset;
+import java.util.Locale;
+import com.project.flightservice.entity.Airline;
+import com.project.flightservice.enums.AirlineStatus;
+import com.project.flightservice.repository.AirlineRepository;
+import org.springframework.dao.DataIntegrityViolationException;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -53,12 +59,19 @@ public class FlightServiceImpl implements FlightService {
     private final FareClassRepository fareClassRepository;
     private final FlightMapper flightMapper;
     private final FareClassMapper fareClassMapper;
+    private final AirlineRepository airlineRepository;
 
     @Override
     @Transactional
     public FlightResponse createFlight(FlightRequest request) {
-        if (flightRepository.existsByFlightNumber(request.getFlightNumber().toUpperCase())) {
-            throw new ConflictException("Flight number " + request.getFlightNumber().toUpperCase() + " already exists");
+        String flightNumber = request.getFlightNumber().trim().toUpperCase(Locale.ROOT);
+        if (flightNumber.length() > 255 || !flightNumber.matches("[A-Z0-9]+(?:-[A-Z0-9]+)*")) {
+            throw new BadRequestException("Flight number must contain letters, digits and optional separating hyphens");
+        }
+        Airline airline = airlineRepository.findById(request.getAirlineId())
+                .orElseThrow(() -> new RecordNotFoundException("Airline not found"));
+        if (airline.getStatus() != AirlineStatus.ACTIVE) {
+            throw new BadRequestException("Airline must be active when scheduling a flight");
         }
 
         Airport origin = airportRepository.findById(request.getOriginAirportId())
@@ -73,6 +86,16 @@ public class FlightServiceImpl implements FlightService {
 
         if (destination.getStatus() != AirportStatus.ACTIVE) {
             throw new BadRequestException("Destination airport must be active");
+        }
+
+        ZoneId departureZone = airportZone(origin);
+        airportZone(destination);
+        LocalDateTime departureUtc = request.getDepartureTime().atZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        LocalDateTime arrivalUtc = request.getArrivalTime().atZoneSameInstant(ZoneOffset.UTC).toLocalDateTime();
+        if (!arrivalUtc.isAfter(departureUtc)) throw new BadRequestException("Arrival must be after departure");
+        LocalDate serviceDate = request.getDepartureTime().atZoneSameInstant(departureZone).toLocalDate();
+        if (flightRepository.existsByAirline_IdAndFlightNumberAndServiceDate(airline.getId(), flightNumber, serviceDate)) {
+            throw new ConflictException("Flight already scheduled for this airline and service date");
         }
 
         Aircraft aircraft = aircraftRepository.findById(request.getAircraftId())
@@ -91,13 +114,21 @@ public class FlightServiceImpl implements FlightService {
             }
         }
 
+        long allocatedSeats = request.getFares().stream().mapToLong(FareClassRequest::getTotalSeats).sum();
+        if (allocatedSeats > aircraft.getTotalCapacity()) {
+            throw new BadRequestException("Fare inventory exceeds aircraft capacity");
+        }
+
         Flight flight = Flight.builder()
-                .flightNumber(request.getFlightNumber().toUpperCase())
+                .flightNumber(flightNumber)
+                .airline(airline)
+                .serviceDate(serviceDate)
+                .departureTimezone(departureZone.getId())
                 .originAirport(origin)
                 .destinationAirport(destination)
                 .aircraft(aircraft)
-                .departureTime(request.getDepartureTime())
-                .arrivalTime(request.getArrivalTime())
+                .departureTime(departureUtc)
+                .arrivalTime(arrivalUtc)
                 .status(FlightStatus.SCHEDULED)
                 .build();
 
@@ -106,8 +137,17 @@ public class FlightServiceImpl implements FlightService {
             flight.addFareClass(fareClass);
         }
 
-        Flight savedFlight = flightRepository.save(flight);
-        return flightMapper.toResponse(savedFlight);
+        try {
+            return flightMapper.toResponse(flightRepository.saveAndFlush(flight));
+        } catch (DataIntegrityViolationException ex) {
+            for (Throwable cause = ex; cause != null; cause = cause.getCause()) {
+                if (cause instanceof org.hibernate.exception.ConstraintViolationException constraint
+                        && "uk_flight_airline_number_service_date".equals(constraint.getConstraintName())) {
+                    throw new ConflictException("Flight already scheduled for this airline and service date");
+                }
+            }
+            throw ex;
+        }
     }
 
     @Override
@@ -127,12 +167,9 @@ public class FlightServiceImpl implements FlightService {
     @Override
     @Transactional(readOnly = true)
     public List<FlightSearchResponse> searchFlights(String origin, String destination, LocalDate date) {
-        LocalDateTime startOfDay = date.atStartOfDay();
-        LocalDateTime endOfDay = date.atTime(LocalTime.MAX);
-
         List<Flight> flights = flightRepository
-                .findByOriginAirport_IataCodeAndDestinationAirport_IataCodeAndDepartureTimeBetween(
-                        origin.toUpperCase(), destination.toUpperCase(), startOfDay, endOfDay);
+                .findByOriginAirport_IataCodeAndDestinationAirport_IataCodeAndServiceDateOrderByDepartureTimeAsc(
+                        origin.trim().toUpperCase(Locale.ROOT), destination.trim().toUpperCase(Locale.ROOT), date);
 
         return flights.stream()
                 .map(flightMapper::toSearchResponse)
@@ -184,7 +221,7 @@ public class FlightServiceImpl implements FlightService {
             throw new ConflictException("Flight is not available for booking");
         }
 
-        if (!flight.getDepartureTime().isAfter(LocalDateTime.now())) {
+        if (!flight.getDepartureTime().isAfter(LocalDateTime.now(ZoneOffset.UTC))) {
             throw new ConflictException("Flight has already departed");
         }
 
@@ -192,6 +229,11 @@ public class FlightServiceImpl implements FlightService {
             throw new ConflictException("Not enough seats available");
         }
 
+        // This validation and the decrement commit in the same Flight transaction.
+        if (flight.getAirline() == null || flight.getAirline().getId() == null
+                || flight.getAirline().getCode() == null || flight.getAirline().getName() == null) {
+            throw new IllegalStateException("Flight airline metadata is incomplete");
+        }
         fareClass.setAvailableSeats(fareClass.getAvailableSeats() - count);
         fareClassRepository.save(fareClass);
 
@@ -222,5 +264,13 @@ public class FlightServiceImpl implements FlightService {
 
         fareClass.setAvailableSeats(updatedAvailableSeats);
         fareClassRepository.save(fareClass);
+    }
+
+    private static ZoneId airportZone(Airport airport) {
+        String timezone = airport.getTimezone();
+        if (timezone == null || !ZoneId.getAvailableZoneIds().contains(timezone)) {
+            throw new BadRequestException("Airport must have a valid IANA timezone");
+        }
+        return ZoneId.of(timezone);
     }
 }

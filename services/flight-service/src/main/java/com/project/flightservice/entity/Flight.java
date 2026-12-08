@@ -3,16 +3,19 @@ package com.project.flightservice.entity;
 import com.project.flightservice.enums.FlightStatus;
 import jakarta.persistence.*;
 import lombok.*;
-import org.hibernate.annotations.CreationTimestamp;
-import org.hibernate.annotations.UpdateTimestamp;
 
 import java.time.LocalDateTime;
+import java.time.LocalDate;
+import java.time.ZoneOffset;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
 
 @Entity
-@Table(name = "flights")
+@Table(name = "flights", uniqueConstraints = @UniqueConstraint(
+        name = "uk_flight_airline_number_service_date",
+        columnNames = {"airline_id", "flight_number", "service_date"}),
+        indexes = @Index(name = "idx_flight_search", columnList = "origin_airport_id, destination_airport_id, service_date"))
 @Getter
 @Setter
 @NoArgsConstructor
@@ -24,8 +27,18 @@ public class Flight {
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
 
-    @Column(name = "flight_number", nullable = false)
+    @Column(name = "flight_number", nullable = false, updatable = false)
     private String flightNumber;
+
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "airline_id", nullable = false, updatable = false)
+    private Airline airline;
+
+    @Column(name = "service_date", nullable = false, updatable = false)
+    private LocalDate serviceDate;
+
+    @Column(name = "departure_timezone", nullable = false, length = 64, updatable = false)
+    private String departureTimezone;
 
     @ManyToOne(fetch = FetchType.LAZY)
     @JoinColumn(name = "origin_airport_id", nullable = false)
@@ -54,13 +67,23 @@ public class Flight {
     @Builder.Default
     private List<FareClass> fareClasses = new ArrayList<>();
 
-    @CreationTimestamp
     @Column(name = "created_at", updatable = false)
     private LocalDateTime createdAt;
 
-    @UpdateTimestamp
     @Column(name = "updated_at")
     private LocalDateTime updatedAt;
+
+    @PrePersist
+    void onCreate() {
+        LocalDateTime now = LocalDateTime.now(ZoneOffset.UTC);
+        createdAt = now;
+        updatedAt = now;
+    }
+
+    @PreUpdate
+    void onUpdate() {
+        updatedAt = LocalDateTime.now(ZoneOffset.UTC);
+    }
 
     // Helper method for bi-directional relationship
     public void addFareClass(FareClass fareClass) {

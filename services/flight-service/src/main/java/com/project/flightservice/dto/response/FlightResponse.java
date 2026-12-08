@@ -7,6 +7,8 @@ import lombok.Data;
 import lombok.NoArgsConstructor;
 
 import java.time.LocalDateTime;
+import java.time.LocalDate;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -17,11 +19,14 @@ import java.util.UUID;
 public class FlightResponse {
     private UUID id;
     private String flightNumber;
+    private AirlineResponse airline;
+    private LocalDate serviceDate;
+    private String departureTimezone;
     private AirportResponse origin;
     private AirportResponse destination;
     private AircraftResponse aircraft;
-    private LocalDateTime departureTime;
-    private LocalDateTime arrivalTime;
+    private OffsetDateTime departureTime;
+    private OffsetDateTime arrivalTime;
     private FlightStatus status;
     private List<FareClassResponse> fares;
     private LocalDateTime createdAt;

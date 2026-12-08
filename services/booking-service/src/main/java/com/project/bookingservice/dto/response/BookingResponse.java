@@ -23,6 +23,7 @@ public class BookingResponse {
     private UUID fareClassId;
 
     private String flightNumber;
+    private AirlineSnapshotResponse airlineSnapshot;
     private String originIata;
     private String destinationIata;
     private LocalDateTime departureTime;

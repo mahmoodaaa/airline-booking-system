@@ -46,6 +46,7 @@ public class AirportMapper {
         return SimpleAirportResponse.builder()
                 .iataCode(airport.getIataCode())
                 .city(airport.getCity())
+                .timezone(airport.getTimezone())
                 .build();
     }
 }
