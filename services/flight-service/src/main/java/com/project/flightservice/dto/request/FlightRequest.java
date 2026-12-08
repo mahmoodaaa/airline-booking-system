@@ -9,7 +9,7 @@ import lombok.Builder;
 import lombok.Data;
 import lombok.NoArgsConstructor;
 
-import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.UUID;
 
@@ -22,6 +22,9 @@ public class FlightRequest {
     @NotBlank
     private String flightNumber;
 
+    @NotNull(message = "Airline ID is required")
+    private UUID airlineId;
+
     @NotNull
     private UUID originAirportId;
 
@@ -32,10 +35,10 @@ public class FlightRequest {
     private UUID aircraftId;
 
     @NotNull
-    private LocalDateTime departureTime;
+    private OffsetDateTime departureTime;
 
     @NotNull
-    private LocalDateTime arrivalTime;
+    private OffsetDateTime arrivalTime;
 
     @NotEmpty
     @Valid

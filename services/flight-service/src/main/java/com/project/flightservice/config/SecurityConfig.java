@@ -47,6 +47,7 @@ public class SecurityConfig {
                 // Admin Airports & Aircraft API
                 .requestMatchers("/api/airports/**").hasAuthority("ADMIN")
                 .requestMatchers("/api/aircraft/**").hasAuthority("ADMIN")
+                .requestMatchers("/api/airlines/**").hasAuthority("ADMIN")
 
                 // Internal API for Booking Service
                 .requestMatchers("/internal/**").access((authentication, context) -> {

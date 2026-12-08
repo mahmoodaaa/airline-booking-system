@@ -37,7 +37,7 @@ public class Airport {
     @Column(nullable = false)
     private String country;
 
-    @Column(nullable = false)
+    @Column(nullable = false, length = 64)
     private String timezone;
 
     @Enumerated(EnumType.STRING)

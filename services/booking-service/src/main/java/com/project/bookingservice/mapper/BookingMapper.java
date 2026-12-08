@@ -2,6 +2,7 @@ package com.project.bookingservice.mapper;
 
 import com.project.bookingservice.dto.request.PassengerRequest;
 import com.project.bookingservice.dto.response.BookingResponse;
+import com.project.bookingservice.dto.response.AirlineSnapshotResponse;
 import com.project.bookingservice.dto.response.PassengerResponse;
 import com.project.bookingservice.dto.response.PaymentContextResponse;
 import com.project.bookingservice.entity.Booking;
@@ -28,6 +29,8 @@ public class BookingMapper {
                 .flightId(booking.getFlightId())
                 .fareClassId(booking.getFareClassId())
                 .flightNumber(booking.getFlightNumber())
+                .airlineSnapshot(booking.getAirlineIdSnapshot() == null ? null : new AirlineSnapshotResponse(
+                        booking.getAirlineIdSnapshot(), booking.getAirlineCodeSnapshot(), booking.getAirlineNameSnapshot()))
                 .originIata(booking.getOriginIata())
                 .destinationIata(booking.getDestinationIata())
                 .departureTime(booking.getDepartureTime())

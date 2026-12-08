@@ -81,6 +81,7 @@ class BookingServiceImplTest {
     static final UUID FLIGHT_ID     = UUID.fromString("22222222-2222-2222-2222-222222222222");
     static final UUID FARE_CLASS_ID = UUID.fromString("33333333-3333-3333-3333-333333333333");
     static final UUID BOOKING_ID    = UUID.fromString("44444444-4444-4444-4444-444444444444");
+    static final UUID AIRLINE_ID    = UUID.fromString("55555555-5555-5555-5555-555555555555");
     static final String IDEM_KEY    = "idem-key-001";
     static final String HASH_A      = "hash-aaa";
     static final String HASH_B      = "hash-bbb";
@@ -134,7 +135,7 @@ class BookingServiceImplTest {
                 LocalDateTime.now().plusHours(2), LocalDateTime.now().plusHours(4),
                 FareClassType.ECONOMY,
                 new BigDecimal("150.00"), Currency.JOD,
-                98
+                98, AIRLINE_ID, "WB", "Workbench Demo Air"
         );
     }
 
@@ -186,6 +187,68 @@ class BookingServiceImplTest {
             assertThat(result.booking().getStatus()).isEqualTo(BookingStatus.PENDING);
             verify(flightClient).reserveSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
             verify(bookingTransactionService).finalizeBooking(any());
+            verify(bookingTransactionService, never()).deleteClaim(any());
+            assertThat(claim.getAirlineIdSnapshot()).isEqualTo(AIRLINE_ID);
+            assertThat(claim.getAirlineCodeSnapshot()).isEqualTo("WB");
+            assertThat(claim.getAirlineNameSnapshot()).isEqualTo("Workbench Demo Air");
+            assertThat(claim.getTotalAmount()).isEqualByComparingTo("150.00");
+        }
+
+        @Test
+        void missingAirlineAfterSuccessfulReserveCompensatesAndDeletesClaim() {
+            BookingRequest request = aRequest();
+            SeatReservationResult reservation = aReservationResult();
+            reservation.setAirlineId(null);
+            when(requestHashService.computeHash(request)).thenReturn(HASH_A);
+            when(bookingRepository.findByUserIdAndIdempotencyKey(USER_ID, IDEM_KEY)).thenReturn(Optional.empty());
+            when(bookingTransactionService.createClaim(any())).thenReturn(aClaimWith(BookingStatus.IN_PROGRESS));
+            when(flightClient.reserveSeats(FLIGHT_ID, FARE_CLASS_ID, 1)).thenReturn(reservation);
+            when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(aClaimWith(BookingStatus.IN_PROGRESS)));
+
+            assertThatThrownBy(() -> bookingService.createBooking(USER_ID, IDEM_KEY, request))
+                    .isInstanceOf(BookingFinalizationException.class);
+            verify(flightClient).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+            verify(bookingTransactionService).deleteClaim(BOOKING_ID);
+            verify(bookingTransactionService, never()).finalizeBooking(any());
+        }
+
+        @Test
+        void invalidAirlineAndAmbiguousReleaseKeepsDurableFailedClaimWithoutRetry() {
+            BookingRequest request = aRequest();
+            SeatReservationResult reservation = aReservationResult();
+            reservation.setAirlineName(" ");
+            when(requestHashService.computeHash(request)).thenReturn(HASH_A);
+            when(bookingRepository.findByUserIdAndIdempotencyKey(USER_ID, IDEM_KEY)).thenReturn(Optional.empty());
+            when(bookingTransactionService.createClaim(any())).thenReturn(aClaimWith(BookingStatus.IN_PROGRESS));
+            when(flightClient.reserveSeats(FLIGHT_ID, FARE_CLASS_ID, 1)).thenReturn(reservation);
+            when(bookingRepository.findById(BOOKING_ID)).thenReturn(Optional.of(aClaimWith(BookingStatus.IN_PROGRESS)));
+            doThrow(new ServiceUnavailableException("Ambiguous release"))
+                    .when(flightClient).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+            when(bookingTransactionService.transitionStatus(BOOKING_ID, BookingStatus.IN_PROGRESS, BookingStatus.FAILED))
+                    .thenReturn(true);
+
+            assertThatThrownBy(() -> bookingService.createBooking(USER_ID, IDEM_KEY, request))
+                    .isInstanceOf(BookingReconciliationException.class);
+            verify(flightClient, times(1)).releaseSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+            verify(flightClient, times(1)).reserveSeats(FLIGHT_ID, FARE_CLASS_ID, 1);
+            verify(bookingTransactionService).transitionStatus(BOOKING_ID, BookingStatus.IN_PROGRESS, BookingStatus.FAILED);
+            verify(bookingTransactionService, never()).deleteClaim(any());
+        }
+
+        @Test
+        void invalidAirlineAndUnavailableVerificationDoesNotBlindlyRelease() {
+            BookingRequest request = aRequest();
+            SeatReservationResult reservation = aReservationResult();
+            reservation.setAirlineCode(null);
+            when(requestHashService.computeHash(request)).thenReturn(HASH_A);
+            when(bookingRepository.findByUserIdAndIdempotencyKey(USER_ID, IDEM_KEY)).thenReturn(Optional.empty());
+            when(bookingTransactionService.createClaim(any())).thenReturn(aClaimWith(BookingStatus.IN_PROGRESS));
+            when(flightClient.reserveSeats(FLIGHT_ID, FARE_CLASS_ID, 1)).thenReturn(reservation);
+            when(bookingRepository.findById(BOOKING_ID)).thenThrow(new RuntimeException("Database unavailable"));
+
+            assertThatThrownBy(() -> bookingService.createBooking(USER_ID, IDEM_KEY, request))
+                    .isInstanceOf(BookingReconciliationException.class);
+            verify(flightClient, never()).releaseSeats(any(), any(), anyInt());
             verify(bookingTransactionService, never()).deleteClaim(any());
         }
 

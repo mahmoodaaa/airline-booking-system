@@ -36,4 +36,8 @@ public class SeatReservationResult {
     private Currency currency;
 
     private int availableSeats;
+
+    private UUID airlineId;
+    private String airlineCode;
+    private String airlineName;
 }

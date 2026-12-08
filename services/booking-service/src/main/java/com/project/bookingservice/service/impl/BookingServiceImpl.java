@@ -182,19 +182,15 @@ public class BookingServiceImpl implements BookingService {
                 // 5. Build authoritative Booking snapshot
                 // ============================================================
 
-                applySnapshot(claim, reservation);
-
-                claim.setStatus(BookingStatus.PENDING);
-
-            claim.setExpiresAt(LocalDateTime.now(java.time.ZoneOffset.UTC)
-                    .plusMinutes(bookingTtlMinutes));
-
                 // ============================================================
-                // 6. Finalize Booking
+                // 6. Validate/build the snapshot and finalize under one failure boundary.
+                // A successful reserve must not escape compensation because mapping failed.
                 // ============================================================
 
                 try {
-
+                        applySnapshot(claim, reservation);
+                        claim.setStatus(BookingStatus.PENDING);
+                        claim.setExpiresAt(LocalDateTime.now(java.time.ZoneOffset.UTC).plusMinutes(bookingTtlMinutes));
                         claim = bookingTransactionService.finalizeBooking(claim);
 
                 } catch (Exception finalizeException) {
@@ -490,6 +486,15 @@ public class BookingServiceImpl implements BookingService {
         // ============================================================
 
         private void applySnapshot(Booking booking, SeatReservationResult r) {
+                if (r.getAirlineId() == null || r.getAirlineCode() == null
+                                || !r.getAirlineCode().matches("[A-Z0-9]{2,8}")
+                                || r.getAirlineName() == null || r.getAirlineName().isBlank()
+                                || r.getAirlineName().length() > 120) {
+                        throw new IllegalStateException("Trusted Flight reservation has incomplete airline metadata");
+                }
+                booking.setAirlineIdSnapshot(r.getAirlineId());
+                booking.setAirlineCodeSnapshot(r.getAirlineCode());
+                booking.setAirlineNameSnapshot(r.getAirlineName());
                 booking.setFlightNumber(r.getFlightNumber());
                 booking.setOriginIata(r.getOriginIata());
                 booking.setDestinationIata(r.getDestinationIata());
